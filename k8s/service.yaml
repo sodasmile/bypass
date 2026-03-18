@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-avro-filter
+  labels:
+    app: kafka-avro-filter
+spec:
+  selector:
+    app: kafka-avro-filter
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+  # ClusterIP is sufficient — the service only needs to be reachable by
+  # Prometheus inside the cluster.
+  type: ClusterIP

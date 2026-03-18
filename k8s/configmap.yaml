@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-avro-filter-config
+data:
+  kafka-input-topic:    "input-events"
+  kafka-output-topic:   "filtered-events"
+  kafka-consumer-group: "avro-filter-group"
+  schema-registry-url:  "http://schema-registry:8081"
+  # Single-rule shorthand — replace with FILTER_RULES JSON for multi-rule logic
+  filter-field: "status"
+  filter-op:    "eq"
+  filter-value: "active"

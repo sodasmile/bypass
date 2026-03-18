@@ -1,0 +1,128 @@
+version: "3.9"
+
+# A self-contained local dev stack (KRaft — no Zookeeper):
+#   Kafka (KRaft) → Schema Registry → kafka-avro-filter
+#
+# Start everything:
+#   docker compose up --build
+#
+# Tear down (including volumes):
+#   docker compose down -v
+
+services:
+
+  kafka:
+    image: confluentinc/cp-kafka:8.2.0
+    # No depends_on — KRaft is self-contained, no Zookeeper needed.
+    ports:
+      - "9092:9092"       # host access for local tooling (kcat, etc.)
+    environment:
+      # ── KRaft identity ────────────────────────────────────────────────────
+      # Each broker needs a stable, unique node ID and a cluster ID.
+      # For local dev a fixed UUID is fine; in production generate one with:
+      #   docker run --rm confluentinc/cp-kafka:8.2.0 kafka-storage random-uuid
+      KAFKA_NODE_ID: 1
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+
+      # ── KRaft process roles ───────────────────────────────────────────────
+      # "broker,controller" makes this single node act as both.
+      KAFKA_PROCESS_ROLES: "broker,controller"
+
+      # ── Listeners ────────────────────────────────────────────────────────
+      # CONTROLLER  – used only for Raft metadata (between brokers/controllers)
+      # INTERNAL    – container-to-container traffic (schema-registry, filter)
+      # HOST        – reaches the broker from the Docker host (kcat, etc.)
+      KAFKA_LISTENERS: CONTROLLER://0.0.0.0:29093,INTERNAL://0.0.0.0:29092,HOST://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+
+      # ── Quorum voters ────────────────────────────────────────────────────
+      # Format: <nodeId>@<host>:<controllerPort>
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:29093"
+
+      # ── Storage / replication ────────────────────────────────────────────
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 1
+      KAFKA_MIN_INSYNC_REPLICAS: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+
+      # ── Metadata log dir (KRaft replaces Zookeeper with this internal log) ─
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+
+      # ── JVM tuning: keep heap small for local dev ────────────────────────
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx256m"
+    healthcheck:
+      # Checks that the broker is actually accepting connections on the
+      # INTERNAL listener — much more reliable than just "is the process up".
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:29092"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    mem_limit: 512m
+    restart: unless-stopped
+
+  schema-registry:
+    image: confluentinc/cp-schema-registry:8.2.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8081:8081"
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: kafka:29092
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+    mem_limit: 256m
+    restart: unless-stopped
+
+  kafka-avro-filter:
+    build: .
+    depends_on:
+      kafka:
+        condition: service_healthy
+      schema-registry:
+        condition: service_started
+    ports:
+      - "8080:8080"   # /healthz, /readyz, /metrics
+    environment:
+      # ── Required ──────────────────────────────────────────────────
+      KAFKA_BROKERS: kafka:29092
+      KAFKA_INPUT_TOPIC: input-events
+      KAFKA_OUTPUT_TOPIC: filtered-events
+      KAFKA_CONSUMER_GROUP: avro-filter-group
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+
+      # ── Filter: forward only messages where status == "active" ────
+      # Single-rule shorthand:
+      FILTER_FIELD: status
+      FILTER_OP: eq
+      FILTER_VALUE: active
+
+      # Multi-rule JSON alternative (comment out the three lines above):
+      # FILTER_RULES: '[{"field":"status","op":"eq","value":"active"},{"field":"age","op":"gte","value":"18"}]'
+      # FILTER_MODE: and   # "and" (default) | "or"
+
+      # ── Optional ──────────────────────────────────────────────────
+      LOG_LEVEL: info          # debug | info | warn | error
+      KAFKA_START_OFFSET: latest   # latest | earliest
+
+      # SASL (uncomment if your Kafka requires auth):
+      # KAFKA_SASL_MECHANISM: plain      # plain | scram-sha-256 | scram-sha-512
+      # KAFKA_SASL_USERNAME: user
+      # KAFKA_SASL_PASSWORD: secret
+      # KAFKA_TLS_ENABLED: "true"
+
+    mem_limit: 64m
+    restart: unless-stopped
+
+volumes:
+  # Persists KRaft metadata + topic data across `docker compose down` (without -v).
+  # The broker auto-formats the volume on first start because CLUSTER_ID is set.
+  kafka-data:
