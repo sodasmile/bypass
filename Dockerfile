@@ -1,50 +1,54 @@
 # ── Stage 1: build ────────────────────────────────────────────────────────────
-FROM golang:1.26-alpine AS builder
+# Use the official Rust image (Debian-based) so we have apt for build deps.
+FROM rust:1.85-slim AS builder
 
-# ca-certificates are needed so the binary can validate TLS connections
-# (Kafka with TLS, Schema Registry over HTTPS).
-RUN apk add --no-cache ca-certificates tzdata git
+# Build dependencies:
+#  - cmake + make: required by rdkafka cmake-build feature (compiles librdkafka)
+#  - libssl-dev: TLS support for rdkafka and reqwest
+#  - libsasl2-dev: SASL support for rdkafka
+#  - ca-certificates, tzdata: runtime assets copied to final image
+#  - pkg-config: used by Rust build scripts to locate system libraries
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        cmake \
+        make \
+        pkg-config \
+        libssl-dev \
+        libsasl2-dev \
+        ca-certificates \
+        tzdata \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
 
-# Copy source first so go mod tidy can inspect imports and generate go.sum.
-# Layer-cache note: when only source files change after the first successful
-# build, Docker will still skip the expensive `go mod tidy` layer because the
-# go.mod hash matches.  Add a separate "go.sum present" COPY target once you
-# commit go.sum to source control and Docker cache efficiency will improve.
-COPY go.mod ./
-COPY . .
+# Cache dependencies separately from source for faster rebuilds.
+COPY Cargo.toml ./
+# Create a dummy main so `cargo fetch` / initial build can resolve deps.
+RUN mkdir src && echo 'fn main() {}' > src/main.rs
+RUN cargo fetch
 
-# tidy generates go.sum and fetches all declared + indirect deps.
-RUN go mod tidy
-
-# Build a fully static binary.
-# -w -s       strip DWARF + symbol table  → ~30 % smaller
-# -trimpath   remove host paths           → reproducible, no path leakage
-# CGO_ENABLED=0 + GOOS=linux             → pure Go, no libc → runs in scratch
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-    go build \
-      -ldflags="-w -s -extldflags=-static" \
-      -trimpath \
-      -o /kafka-avro-filter \
-      ./cmd
+# Now copy the real source and build.
+COPY src ./src
+RUN cargo build --release
 
 # ── Stage 2: minimal runtime image ────────────────────────────────────────────
-# scratch has zero OS overhead: no shell, no package manager, no libc.
-# Final image size is typically 10–15 MB (the binary + CA bundle).
-FROM scratch
+# debian:bookworm-slim provides libc, libssl, and libsasl2 that rdkafka links
+# against dynamically.  Using a distroless or scratch variant requires static
+# linking of those libraries which complicates the rdkafka cmake build.
+FROM debian:bookworm-slim
 
-# TLS root CAs so the service can connect to Kafka/Schema Registry via TLS.
-COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        libssl3 \
+        libsasl2-2 \
+    && rm -rf /var/lib/apt/lists/*
 
-# Copy timezone data so time.LoadLocation works if needed.
+# Copy timezone data.
 COPY --from=builder /usr/share/zoneinfo /usr/share/zoneinfo
 
 # Binary
-COPY --from=builder /kafka-avro-filter /kafka-avro-filter
+COPY --from=builder /build/target/release/kafka-avro-filter /kafka-avro-filter
 
-# Run as non-root (UID 65534 = nobody).  scratch has no /etc/passwd so we use
-# the numeric form which the Linux kernel accepts directly.
+# Run as non-root (UID 65534 = nobody).
 USER 65534:65534
 
 EXPOSE 8080

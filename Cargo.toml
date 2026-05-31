@@ -1,0 +1,41 @@
+[package]
+name = "kafka-avro-filter"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "kafka-avro-filter"
+path = "src/main.rs"
+
+[dependencies]
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+
+# Kafka client (librdkafka bindings)
+rdkafka = { version = "0.36", features = ["cmake-build", "sasl", "ssl"] }
+
+# Avro codec
+apache-avro = "0.17"
+
+# HTTP client for Schema Registry
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+# HTTP server
+axum = "0.7"
+
+# Prometheus metrics
+prometheus = { version = "0.13", features = ["process"] }
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Regex for filter rules
+regex = "1"
+
+# Error handling
+anyhow = "1"
+
+# Structured logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
